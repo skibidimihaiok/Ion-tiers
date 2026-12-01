@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ion Tier's</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header><a class="brand" href="#">ion Tier's <small>MINECRAFT TIERLIST</small></a><nav><a href="#leaderboards">Leaderboards</a><a href="#players">Players</a><a href="#admin">Admin</a></nav></header>
+<main>
+<section class="hero"><p class="eyebrow">MINECRAFT COMPETITIVE RANKINGS</p><h1>Prove your<br><span>place on the list.</span></h1><p class="sub">Custom gamemodes. Verified test results. Eighteen tiers of competition.</p><div class="stats"><div><b id="playersCount">0</b><small>PLAYERS</small></div><div><b id="modesCount">0</b><small>GAMEMODES</small></div><div><b>18</b><small>TIERS</small></div></div></section>
+<section id="leaderboards"><div class="sectionHead"><div><p class="eyebrow">RANKINGS</p><h2>Leaderboards</h2></div><select id="modeSelect"></select></div><div id="board" class="panel"></div></section>
+<section id="players"><div class="sectionHead"><div><p class="eyebrow">COMMUNITY</p><h2>Players</h2></div><input id="search" placeholder="Search players"></section><div id="playerGrid" class="grid"></div></section>
+<section id="admin"><p class="eyebrow">MANAGEMENT</p><h2>Admin panel</h2><p class="muted">Enter the ADMIN_KEY configured in your hosting environment. Keep it secret.</p><label>Admin key<input id="adminKey" type="password" placeholder="Admin key"></label>
+<div class="forms">
+<form id="modeForm"><h3>Add gamemode</h3><input name="name" placeholder="Gamemode name" required><button>Add gamemode</button></form>
+<form id="playerForm"><h3>Add player</h3><input name="username" placeholder="Minecraft username" required><input name="discord_id" placeholder="Discord ID (optional)"><button>Add player</button></form>
+<form id="rankForm"><h3>Assign tier</h3><input name="username" placeholder="Player username" required><input name="discord_id" placeholder="Discord ID (optional)"><select name="gamemode" id="rankMode"></select><select name="tier" id="tierSelect"></select><button>Save tier</button></form>
+<form id="testForm"><h3>Record test</h3><input name="username" placeholder="Player username" required><input name="discord_id" placeholder="Discord ID (optional)"><select name="gamemode" id="testMode"></select><input name="result" placeholder="Result or tier (e.g. MT3)" required><input name="tester" placeholder="Tester name" required><input name="notes" placeholder="Notes (optional)"><button>Save test</button></form>
+</div><p id="message" aria-live="polite"></p></section>
+</main><footer>ion Tier's <span>Community-run Minecraft rankings</span></footer><script src="/app.js"></script></body></html>
