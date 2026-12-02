@@ -58,7 +58,7 @@ function startBot(){
  new SlashCommandBuilder().setName("register").setDescription("Register your ion Tier's profile").addStringOption(o=>o.setName("minecraft_username").setDescription("Minecraft username").setRequired(true)).addStringOption(o=>o.setName("region").setDescription("Region").addChoices(...regionChoices)),
  new SlashCommandBuilder().setName("profile").setDescription("View a player profile").addUserOption(o=>o.setName("player").setDescription("Leave blank for yourself")),
  new SlashCommandBuilder().setName("leaderboard").setDescription("View overall or gamemode leaderboard").addStringOption(o=>o.setName("gamemode").setDescription("Leave blank for overall")).addStringOption(o=>o.setName("region").setDescription("Region filter").addChoices(...regionChoices)),
- new SlashCommandBuilder().setName("queue").setDescription("Join testing queue").addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true)),
+ new SlashCommandBuilder().setName("queue").setDescription("Join testing queue").addStringOption(o=>o.setName("gamemode").setDescription("Choose a gamemode").setRequired(true).addChoices(...db.prepare("SELECT name FROM gamemodes ORDER BY name").all().slice(0,25).map(x=>({name:x.name,value:x.name})))),
  new SlashCommandBuilder().setName("leavequeue").setDescription("Leave testing queue").addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true)),
  new SlashCommandBuilder().setName("queue-status").setDescription("Check queue position").addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true)),
  new SlashCommandBuilder().setName("queue-panel").setDescription("Post player buttons").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
