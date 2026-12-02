@@ -1,156 +1,108 @@
 require("dotenv").config();
-const express = require("express");
-const Database = require("better-sqlite3");
-const {Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder} = require("discord.js");
-const path = require("path");
+const express=require("express"),Database=require("better-sqlite3"),path=require("path");
+const {Client,GatewayIntentBits,REST,Routes,SlashCommandBuilder,PermissionFlagsBits,EmbedBuilder,ActionRowBuilder,ButtonBuilder,ButtonStyle,StringSelectMenuBuilder}=require("discord.js");
+const app=express(),db=new Database(process.env.DB_PATH||path.join(__dirname,"data.sqlite"));
+db.pragma("journal_mode=WAL");db.pragma("foreign_keys=ON");
+const TIERS=[];for(let n=1;n<=6;n++)TIERS.push("HT"+n,"MT"+n,"LT"+n);
+const REGIONS=["EU","NA","AS","SA","AF","OC"];
+const MODES=[["Sword","Main"],["Axe","Main"],["Crystal","Main"],["Pot","Main"],["UHC","Main"],["SMP","Main"],["Mace","Main"],["Spear Mace","Sub"]];
+const score=t=>TIERS.length-TIERS.indexOf(t);
+db.exec("CREATE TABLE IF NOT EXISTS gamemodes(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE,list_type TEXT DEFAULT 'Main');"+
+"CREATE TABLE IF NOT EXISTS players(id INTEGER PRIMARY KEY AUTOINCREMENT,discord_id TEXT UNIQUE,username TEXT NOT NULL,region TEXT DEFAULT 'EU',created_at TEXT DEFAULT CURRENT_TIMESTAMP);"+
+"CREATE TABLE IF NOT EXISTS ranks(id INTEGER PRIMARY KEY AUTOINCREMENT,player_id INTEGER NOT NULL,gamemode_id INTEGER NOT NULL,tier TEXT NOT NULL,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(player_id,gamemode_id));"+
+"CREATE TABLE IF NOT EXISTS tests(id INTEGER PRIMARY KEY AUTOINCREMENT,player_id INTEGER NOT NULL,gamemode_id INTEGER NOT NULL,result TEXT NOT NULL,tester TEXT NOT NULL,notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP);"+
+"CREATE TABLE IF NOT EXISTS testers(discord_id TEXT PRIMARY KEY,added_at TEXT DEFAULT CURRENT_TIMESTAMP);"+
+"CREATE TABLE IF NOT EXISTS queues(id INTEGER PRIMARY KEY AUTOINCREMENT,player_id INTEGER NOT NULL,gamemode_id INTEGER NOT NULL,joined_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(player_id,gamemode_id));"+
+"CREATE TABLE IF NOT EXISTS active_tests(id INTEGER PRIMARY KEY AUTOINCREMENT,player_id INTEGER NOT NULL,gamemode_id INTEGER NOT NULL,tester_id TEXT NOT NULL,claimed_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(player_id,gamemode_id));");
+function addCol(table,col,def){if(!db.prepare("PRAGMA table_info("+table+")").all().some(x=>x.name===col))db.exec("ALTER TABLE "+table+" ADD COLUMN "+col+" "+def);}
+addCol("players","region","TEXT DEFAULT 'EU'");addCol("gamemodes","list_type","TEXT DEFAULT 'Main'");
+for(const m of MODES)db.prepare("INSERT OR IGNORE INTO gamemodes(name,list_type) VALUES(?,?)").run(...m);
+const getMode=n=>db.prepare("SELECT * FROM gamemodes WHERE name=? COLLATE NOCASE").get(n);
+const byDiscord=id=>db.prepare("SELECT * FROM players WHERE discord_id=?").get(String(id));
+const byName=n=>db.prepare("SELECT * FROM players WHERE username=? COLLATE NOCASE").get(n);
+function savePlayer(id,name,region){db.prepare("INSERT INTO players(discord_id,username,region) VALUES(?,?,?) ON CONFLICT(discord_id) DO UPDATE SET username=excluded.username,region=COALESCE(excluded.region,players.region)").run(String(id),String(name).trim().slice(0,32),region||null);return byDiscord(id);}
+function ranks(pid){return db.prepare("SELECT g.name gamemode,g.list_type,r.tier,r.updated_at FROM ranks r JOIN gamemodes g ON g.id=r.gamemode_id WHERE r.player_id=? ORDER BY g.list_type,g.name").all(pid);}
+function setRank(pid,mid,t){db.prepare("INSERT INTO ranks(player_id,gamemode_id,tier) VALUES(?,?,?) ON CONFLICT(player_id,gamemode_id) DO UPDATE SET tier=excluded.tier,updated_at=CURRENT_TIMESTAMP").run(pid,mid,t);}
+function qRows(mid){return db.prepare("SELECT q.id,p.id player_id,p.username,p.discord_id,p.region FROM queues q JOIN players p ON p.id=q.player_id WHERE q.gamemode_id=? ORDER BY q.joined_at,q.id").all(mid);}
+function profile(p){const rs=ranks(p.id);return Object.assign({},p,{ranks:rs,points:rs.reduce((s,r)=>s+score(r.tier),0)});}
+function overall(region,list){return db.prepare("SELECT * FROM players").all().map(profile).map(p=>{const rs=list?p.ranks.filter(r=>r.list_type===list):p.ranks;return {username:p.username,region:p.region||"EU",points:rs.reduce((s,r)=>s+score(r.tier),0),tiers:rs.length};}).filter(p=>p.tiers&&(!region||p.region===region)).sort((a,b)=>b.points-a.points||a.username.localeCompare(b.username)).map((p,i)=>Object.assign({rank:i+1},p));}
+function board(mid,region){let sql="SELECT p.username,p.region,r.tier FROM ranks r JOIN players p ON p.id=r.player_id WHERE r.gamemode_id=?";const args=[mid];if(REGIONS.includes(region)){sql+=" AND p.region=?";args.push(region);}sql+=" ORDER BY CASE r.tier "+TIERS.map((t,i)=>"WHEN '"+t+"' THEN "+i).join(" ")+" ELSE 999 END,p.username COLLATE NOCASE";return db.prepare(sql).all(...args);}
+app.use(express.json({limit:"1mb"}));app.use(express.static(path.join(__dirname,"public")));
+app.get("/api/health",(req,res)=>res.json({ok:true,botConfigured:!!process.env.DISCORD_TOKEN}));
+app.get("/api/data",(req,res)=>{const gamemodes=db.prepare("SELECT name,list_type FROM gamemodes ORDER BY list_type,name").all();const players=db.prepare("SELECT * FROM players ORDER BY username").all().map(p=>{const d=profile(p),rs={};d.ranks.forEach(r=>rs[r.gamemode]=r.tier);return {username:p.username,region:p.region||"EU",points:d.points,ranks:rs};});res.json({tiers:TIERS,regions:REGIONS,gamemodes,players});});
+app.get("/api/leaderboard/:name",(req,res)=>{if(req.params.name.toLowerCase()==="overall"){const list=["Main","Sub"].includes(req.query.list)?req.query.list:null;return res.json(overall(req.query.region,list));}const m=getMode(req.params.name);if(!m)return res.status(404).json({error:"Gamemode not found"});res.json(board(m.id,req.query.region));});
+app.get("/api/player/:name",(req,res)=>{const p=byName(req.params.name);if(!p)return res.status(404).json({error:"Player not found"});const tests=db.prepare("SELECT g.name gamemode,t.result,t.tester,t.notes,t.created_at FROM tests t JOIN gamemodes g ON g.id=t.gamemode_id WHERE t.player_id=? ORDER BY t.id DESC LIMIT 25").all(p.id);const d=profile(p);res.json({username:p.username,region:p.region||"EU",points:d.points,ranks:d.ranks,tests});});
+app.get("/api/queues",(req,res)=>res.json(db.prepare("SELECT g.name gamemode,COUNT(q.id) waiting FROM gamemodes g LEFT JOIN queues q ON q.gamemode_id=g.id GROUP BY g.id ORDER BY g.name").all()));
+function auth(req,res,next){if(!process.env.ADMIN_KEY||process.env.ADMIN_KEY==="replace-with-a-long-random-secret")return res.status(503).json({error:"Set a private ADMIN_KEY in hosting environment variables."});if(req.get("x-admin-key")!==process.env.ADMIN_KEY)return res.status(401).json({error:"Admin key is incorrect"});next();}
+app.use("/api/admin",auth);
+app.post("/api/admin/player",(req,res)=>{const n=String(req.body.username||"").trim();if(!n)return res.status(400).json({error:"Minecraft username required"});savePlayer(req.body.discord_id||"web-"+n.toLowerCase(),n,REGIONS.includes(req.body.region)?req.body.region:"EU");res.json({ok:true});});
+app.post("/api/admin/rank",(req,res)=>{const n=String(req.body.username||"").trim(),m=getMode(req.body.gamemode),t=String(req.body.tier||"");if(!n||!m||!TIERS.includes(t))return res.status(400).json({error:"Player, gamemode and valid tier required"});const p=savePlayer(req.body.discord_id||"web-"+n.toLowerCase(),n,"EU");setRank(p.id,m.id,t);res.json({ok:true});});
+app.post("/api/admin/gamemode",(req,res)=>{const n=String(req.body.name||"").trim().slice(0,32),list=req.body.list_type==="Sub"?"Sub":"Main";if(!n)return res.status(400).json({error:"Gamemode name required"});try{db.prepare("INSERT INTO gamemodes(name,list_type) VALUES(?,?)").run(n,list);}catch{return res.status(409).json({error:"Gamemode already exists"});}res.json({ok:true});});
+app.post("/api/admin/test",(req,res)=>{const n=String(req.body.username||"").trim(),m=getMode(req.body.gamemode),result=String(req.body.result||"");if(!n||!m||!result)return res.status(400).json({error:"Missing test information"});const p=savePlayer(req.body.discord_id||"web-"+n.toLowerCase(),n,"EU");db.prepare("INSERT INTO tests(player_id,gamemode_id,result,tester,notes) VALUES(?,?,?,?,?)").run(p.id,m.id,result.slice(0,32),String(req.body.tester||"Web admin"),String(req.body.notes||"").slice(0,500));if(TIERS.includes(result))setRank(p.id,m.id,result);res.json({ok:true});});
+app.post("/api/admin/tester",(req,res)=>{const id=String(req.body.discord_id||"").trim();if(!/^\d{15,22}$/.test(id))return res.status(400).json({error:"Valid Discord user ID required"});db.prepare("INSERT OR IGNORE INTO testers(discord_id) VALUES(?)").run(id);res.json({ok:true});});
 
-const app = express();
-const db = new Database(process.env.DB_PATH || "data.sqlite");
-db.pragma("journal_mode = WAL");
-db.exec(`
-CREATE TABLE IF NOT EXISTS gamemodes(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE);
-CREATE TABLE IF NOT EXISTS players(id INTEGER PRIMARY KEY AUTOINCREMENT,discord_id TEXT UNIQUE,username TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS ranks(id INTEGER PRIMARY KEY AUTOINCREMENT,player_id INTEGER NOT NULL,gamemode_id INTEGER NOT NULL,tier TEXT NOT NULL,updated_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(player_id,gamemode_id),FOREIGN KEY(player_id) REFERENCES players(id),FOREIGN KEY(gamemode_id) REFERENCES gamemodes(id));
-CREATE TABLE IF NOT EXISTS tests(id INTEGER PRIMARY KEY AUTOINCREMENT,player_id INTEGER NOT NULL,gamemode_id INTEGER NOT NULL,result TEXT NOT NULL,tester TEXT NOT NULL,notes TEXT DEFAULT '',created_at TEXT DEFAULT CURRENT_TIMESTAMP,FOREIGN KEY(player_id) REFERENCES players(id),FOREIGN KEY(gamemode_id) REFERENCES gamemodes(id));
-`);
-const TIERS = [];
-for (let n=1;n<=6;n++) TIERS.push("HT"+n,"MT"+n,"LT"+n);
-const DEFAULT_MODES = ["Sword","Axe","Crystal","Pot","UHC","SMP","Mace","Spear Mace"];
-for (const name of DEFAULT_MODES) db.prepare("INSERT OR IGNORE INTO gamemodes(name) VALUES(?)").run(name);
-
-const getMode = db.prepare("SELECT * FROM gamemodes WHERE name=? COLLATE NOCASE");
-const getPlayerByDiscord = db.prepare("SELECT * FROM players WHERE discord_id=?");
-const savePlayer = db.prepare(`INSERT INTO players(discord_id,username) VALUES(@discord_id,@username)
-ON CONFLICT(discord_id) DO UPDATE SET username=excluded.username`);
-const saveRank = db.prepare(`INSERT INTO ranks(player_id,gamemode_id,tier) VALUES(?,?,?)
-ON CONFLICT(player_id,gamemode_id) DO UPDATE SET tier=excluded.tier,updated_at=CURRENT_TIMESTAMP`);
-function ensurePlayer(discordId, username) {
-  savePlayer.run({discord_id:String(discordId),username:String(username).slice(0,32)});
-  return getPlayerByDiscord.get(String(discordId));
+function startBot(){
+ if(!process.env.DISCORD_TOKEN){console.log("DISCORD_TOKEN missing: website-only mode.");return;}
+ const client=new Client({intents:[GatewayIntentBits.Guilds]});
+ const isAdmin=i=>!!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild)||i.user.id===process.env.BOT_OWNER_ID;
+ const isTester=id=>!!db.prepare("SELECT 1 FROM testers WHERE discord_id=?").get(id)||id===process.env.BOT_OWNER_ID;
+ const eph={ephemeral:true},tierChoices=TIERS.map(t=>({name:t,value:t}));
+ const modeOptions=()=>db.prepare("SELECT name FROM gamemodes ORDER BY name").all().slice(0,25).map(x=>({label:x.name,value:x.name}));
+ const regionChoices=REGIONS.map(r=>({name:r,value:r}));
+ const commands=[
+ new SlashCommandBuilder().setName("register").setDescription("Register your ion Tier's profile").addStringOption(o=>o.setName("minecraft_username").setDescription("Minecraft username").setRequired(true)).addStringOption(o=>o.setName("region").setDescription("Region").addChoices(...regionChoices)),
+ new SlashCommandBuilder().setName("profile").setDescription("View a player profile").addUserOption(o=>o.setName("player").setDescription("Leave blank for yourself")),
+ new SlashCommandBuilder().setName("leaderboard").setDescription("View overall or gamemode leaderboard").addStringOption(o=>o.setName("gamemode").setDescription("Leave blank for overall")).addStringOption(o=>o.setName("region").setDescription("Region filter").addChoices(...regionChoices)),
+ new SlashCommandBuilder().setName("queue").setDescription("Join testing queue").addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true)),
+ new SlashCommandBuilder().setName("leavequeue").setDescription("Leave testing queue").addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true)),
+ new SlashCommandBuilder().setName("queue-status").setDescription("Check queue position").addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true)),
+ new SlashCommandBuilder().setName("queue-panel").setDescription("Post player buttons").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+ new SlashCommandBuilder().setName("tester-panel").setDescription("Post tester controls").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+ new SlashCommandBuilder().setName("claim").setDescription("Claim next player").addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true)),
+ new SlashCommandBuilder().setName("finish-test").setDescription("Finish test and assign tier").addUserOption(o=>o.setName("player").setDescription("Player").setRequired(true)).addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true)).addStringOption(o=>o.setName("tier").setDescription("Tier").setRequired(true).addChoices(...tierChoices)).addStringOption(o=>o.setName("notes").setDescription("Notes")),
+ new SlashCommandBuilder().setName("add-tester").setDescription("Add a tester").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addUserOption(o=>o.setName("player").setDescription("Discord user").setRequired(true)),
+ new SlashCommandBuilder().setName("remove-tester").setDescription("Remove tester").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addUserOption(o=>o.setName("player").setDescription("Discord user").setRequired(true)),
+ new SlashCommandBuilder().setName("rank").setDescription("Admin: assign tier").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addUserOption(o=>o.setName("player").setDescription("Discord user").setRequired(true)).addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true)).addStringOption(o=>o.setName("tier").setDescription("Tier").setRequired(true).addChoices(...tierChoices)),
+ new SlashCommandBuilder().setName("add-gamemode").setDescription("Admin: add gamemode").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addStringOption(o=>o.setName("name").setDescription("Name").setRequired(true)).addStringOption(o=>o.setName("list").setDescription("Main or Sub").addChoices({name:"Main TierList",value:"Main"},{name:"SubTierList",value:"Sub"})),
+ new SlashCommandBuilder().setName("remove-rank").setDescription("Admin: remove a tier").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild).addUserOption(o=>o.setName("player").setDescription("Discord user").setRequired(true)).addStringOption(o=>o.setName("gamemode").setDescription("Gamemode").setRequired(true))
+ ].map(c=>c.toJSON());
+ const menu=(id,ph)=>new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(id).setPlaceholder(ph).addOptions(modeOptions()));
+ const playerEmbed=p=>{const rs=ranks(p.id),main=rs.filter(r=>r.list_type==="Main"),sub=rs.filter(r=>r.list_type==="Sub"),fmt=a=>a.length?a.map(r=>"**"+r.gamemode+":** "+r.tier).join("\n"):"No ranks yet.";return new EmbedBuilder().setColor(0xa4ff59).setTitle(p.username+" — ion Tier's").setDescription("**Region:** "+(p.region||"EU")+"\n**Points:** "+rs.reduce((s,r)=>s+score(r.tier),0)+"\n\n**Main TierList**\n"+fmt(main)+"\n\n**SubTierList**\n"+fmt(sub));};
+ const playerPanel=()=>new EmbedBuilder().setColor(0xa4ff59).setTitle("ion Tier's • Player panel").setDescription("Use the buttons to join a queue, leave queues, open your profile or browse leaderboards.");
+ const playerButtons=()=>new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId("ion:join").setLabel("Join queue").setStyle(ButtonStyle.Success),new ButtonBuilder().setCustomId("ion:leave").setLabel("Leave queue").setStyle(ButtonStyle.Danger),new ButtonBuilder().setCustomId("ion:profile").setLabel("My profile").setStyle(ButtonStyle.Primary),new ButtonBuilder().setCustomId("ion:leaderboard").setLabel("Leaderboard").setStyle(ButtonStyle.Secondary));
+ client.once("ready",async()=>{console.log("Discord bot online as "+client.user.tag);const rest=new REST({version:"10"}).setToken(process.env.DISCORD_TOKEN);if(process.env.DISCORD_GUILD_ID){await rest.put(Routes.applicationGuildCommands(client.user.id,process.env.DISCORD_GUILD_ID),{body:commands});console.log("Guild slash commands registered.");}else{await rest.put(Routes.applicationCommands(client.user.id),{body:commands});console.log("Global slash commands registered; they may take time to appear.");}});
+ client.on("interactionCreate",async i=>{
+ try{
+  if(i.isChatInputCommand()){
+   const n=i.commandName;
+   if(n==="register"){const p=savePlayer(i.user.id,i.options.getString("minecraft_username"),i.options.getString("region")||"EU");return i.reply({content:"Registered **"+p.username+"** · "+p.region,...eph});}
+   if(n==="profile"){const u=i.options.getUser("player")||i.user,p=byDiscord(u.id);if(!p)return i.reply({content:"Register first with /register.",...eph});return i.reply({embeds:[playerEmbed(p)]});}
+   if(n==="leaderboard"){const chosen=i.options.getString("gamemode"),region=i.options.getString("region");if(!chosen){const rows=overall(region).slice(0,15);return i.reply({embeds:[new EmbedBuilder().setColor(0xa4ff59).setTitle("ion Tier's • Overall leaderboard").setDescription(rows.length?rows.map(p=>"#"+p.rank+" **"+p.username+"** — "+p.points+" pts · "+p.region).join("\n"):"No ranked players yet.")]});}const m=getMode(chosen);if(!m)return i.reply({content:"Gamemode not found.",...eph});const rows=board(m.id,region).slice(0,15);return i.reply({embeds:[new EmbedBuilder().setColor(0xa4ff59).setTitle(m.name+" leaderboard").setDescription(rows.length?rows.map((p,x)=>"#"+(x+1)+" **"+p.username+"** — "+p.tier+" · "+p.region).join("\n"):"No ranked players yet.")]});}
+   if(["queue","leavequeue","queue-status"].includes(n)){const p=byDiscord(i.user.id),m=getMode(i.options.getString("gamemode"));if(!p)return i.reply({content:"Register first with /register.",...eph});if(!m)return i.reply({content:"Gamemode not found.",...eph});if(n==="queue"){db.prepare("INSERT OR IGNORE INTO queues(player_id,gamemode_id) VALUES(?,?)").run(p.id,m.id);const q=qRows(m.id),pos=q.findIndex(x=>x.player_id===p.id)+1;return i.reply({content:"Joined **"+m.name+"** queue at position **"+pos+"**.",...eph});}if(n==="leavequeue"){const r=db.prepare("DELETE FROM queues WHERE player_id=? AND gamemode_id=?").run(p.id,m.id);return i.reply({content:r.changes?"You left **"+m.name+"** queue.":"You were not in that queue.",...eph});}const q=qRows(m.id),pos=q.findIndex(x=>x.player_id===p.id)+1;return i.reply({content:pos?"Your queue position is **"+pos+"**.":"You are not in that queue.",...eph});}
+   if(n==="queue-panel"){if(!isAdmin(i))return i.reply({content:"Manage Server permission required.",...eph});return i.reply({embeds:[playerPanel()],components:[playerButtons()]});}
+   if(n==="tester-panel"){if(!isAdmin(i)&&!isTester(i.user.id))return i.reply({content:"Tester access required.",...eph});return i.reply({embeds:[new EmbedBuilder().setColor(0xa4ff59).setTitle("ion Tier's • Tester panel").setDescription("Select a gamemode to view its queue, then claim or reject a waiting player.")],components:[menu("ion:tester-mode","Choose a gamemode")]});}
+   if(n==="claim"){if(!isAdmin(i)&&!isTester(i.user.id))return i.reply({content:"Tester access required.",...eph});const m=getMode(i.options.getString("gamemode"));if(!m)return i.reply({content:"Gamemode not found.",...eph});const p=qRows(m.id)[0];if(!p)return i.reply({content:"Queue is empty.",...eph});try{db.prepare("INSERT INTO active_tests(player_id,gamemode_id,tester_id) VALUES(?,?,?)").run(p.player_id,m.id,i.user.id);}catch{return i.reply({content:"Player already has an active test.",...eph});}db.prepare("DELETE FROM queues WHERE id=?").run(p.id);return i.reply({content:"Claimed **"+p.username+"** for **"+m.name+"**. Finish with /finish-test.",...eph});}
+   if(n==="finish-test"){if(!isAdmin(i)&&!isTester(i.user.id))return i.reply({content:"Tester access required.",...eph});const u=i.options.getUser("player"),m=getMode(i.options.getString("gamemode")),t=i.options.getString("tier"),p=byDiscord(u.id);if(!m||!p)return i.reply({content:"Player or gamemode not found.",...eph});const active=db.prepare("SELECT * FROM active_tests WHERE player_id=? AND gamemode_id=?").get(p.id,m.id);if(!isAdmin(i)&&(!active||active.tester_id!==i.user.id))return i.reply({content:"Claim this player before finishing their test.",...eph});setRank(p.id,m.id,t);db.prepare("INSERT INTO tests(player_id,gamemode_id,result,tester,notes) VALUES(?,?,?,?,?)").run(p.id,m.id,t,i.user.tag,i.options.getString("notes")||"");db.prepare("DELETE FROM active_tests WHERE player_id=? AND gamemode_id=?").run(p.id,m.id);return i.reply("Assigned **"+t+"** to **"+p.username+"** in **"+m.name+"**.");}
+   if(n==="add-tester"||n==="remove-tester"){if(!isAdmin(i))return i.reply({content:"Manage Server permission required.",...eph});const u=i.options.getUser("player");if(n==="add-tester")db.prepare("INSERT OR IGNORE INTO testers(discord_id) VALUES(?)").run(u.id);else db.prepare("DELETE FROM testers WHERE discord_id=?").run(u.id);return i.reply((n==="add-tester"?"Added ":"Removed ")+"**"+u.tag+"** "+(n==="add-tester"?"as tester.":"from testers."));}
+   if(n==="rank"){if(!isAdmin(i))return i.reply({content:"Manage Server permission required.",...eph});const u=i.options.getUser("player"),m=getMode(i.options.getString("gamemode")),t=i.options.getString("tier");if(!m)return i.reply({content:"Gamemode not found.",...eph});const p=savePlayer(u.id,u.username,"EU");setRank(p.id,m.id,t);return i.reply("Set **"+u.username+"** to **"+t+"** in **"+m.name+"**.");}
+   if(n==="add-gamemode"){if(!isAdmin(i))return i.reply({content:"Manage Server permission required.",...eph});const name=i.options.getString("name").trim().slice(0,32),list=i.options.getString("list")||"Main";try{db.prepare("INSERT INTO gamemodes(name,list_type) VALUES(?,?)").run(name,list);}catch{return i.reply({content:"Gamemode already exists.",...eph});}return i.reply("Added **"+name+"** to "+list+" TierList.");}
+   if(n==="remove-rank"){if(!isAdmin(i))return i.reply({content:"Manage Server permission required.",...eph});const u=i.options.getUser("player"),m=getMode(i.options.getString("gamemode")),p=byDiscord(u.id);if(!m||!p)return i.reply({content:"Player or gamemode not found.",...eph});const r=db.prepare("DELETE FROM ranks WHERE player_id=? AND gamemode_id=?").run(p.id,m.id);return i.reply(r.changes?"Removed "+m.name+" rank from "+p.username+".":"No rank was set.");}
+  }
+  if(i.isStringSelectMenu()){
+   if(i.customId==="ion:join-mode"){const p=byDiscord(i.user.id),m=getMode(i.values[0]);if(!p)return i.reply({content:"Register first with /register.",...eph});db.prepare("INSERT OR IGNORE INTO queues(player_id,gamemode_id) VALUES(?,?)").run(p.id,m.id);const q=qRows(m.id),pos=q.findIndex(x=>x.player_id===p.id)+1;return i.reply({content:"Joined **"+m.name+"** queue at position **"+pos+"**.",...eph});}
+   if(i.customId==="ion:leaderboard-mode"){const m=getMode(i.values[0]),rows=board(m.id).slice(0,15);return i.reply({embeds:[new EmbedBuilder().setColor(0xa4ff59).setTitle(m.name+" leaderboard").setDescription(rows.length?rows.map((p,x)=>"#"+(x+1)+" **"+p.username+"** — "+p.tier).join("\n"):"No ranked players yet.")],...eph});}
+   if(i.customId==="ion:tester-mode"){if(!isAdmin(i)&&!isTester(i.user.id))return i.reply({content:"Tester access required.",...eph});const m=getMode(i.values[0]),q=qRows(m.id),rows=q.slice(0,5).map(p=>new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId("ion:claim:"+m.id+":"+p.player_id).setLabel("Claim "+p.username).setStyle(ButtonStyle.Success),new ButtonBuilder().setCustomId("ion:reject:"+m.id+":"+p.player_id).setLabel("Reject").setStyle(ButtonStyle.Danger)));return i.reply({content:"**"+m.name+" queue**\n"+(q.length?q.slice(0,5).map((p,x)=>(x+1)+". **"+p.username+"** · "+p.region).join("\n"):"Queue empty."),components:rows,...eph});}
+  }
+  if(i.isButton()){
+   if(i.customId==="ion:join"){if(!byDiscord(i.user.id))return i.reply({content:"Register first with /register.",...eph});return i.reply({content:"Choose a gamemode:",components:[menu("ion:join-mode","Select a queue")],...eph});}
+   if(i.customId==="ion:leave"){const p=byDiscord(i.user.id);if(!p)return i.reply({content:"Register first with /register.",...eph});const r=db.prepare("DELETE FROM queues WHERE player_id=?").run(p.id);return i.reply({content:r.changes?"You left all queues.":"You were not in a queue.",...eph});}
+   if(i.customId==="ion:profile"){const p=byDiscord(i.user.id);if(!p)return i.reply({content:"Register first with /register.",...eph});return i.reply({embeds:[playerEmbed(p)],...eph});}
+   if(i.customId==="ion:leaderboard")return i.reply({content:"Choose a gamemode:",components:[menu("ion:leaderboard-mode","Select a leaderboard")],...eph});
+   const match=i.customId.match(/^ion:(claim|reject):(\d+):(\d+)$/);if(match){if(!isAdmin(i)&&!isTester(i.user.id))return i.reply({content:"Tester access required.",...eph});const act=match[1],mid=Number(match[2]),pid=Number(match[3]),m=db.prepare("SELECT * FROM gamemodes WHERE id=?").get(mid),p=db.prepare("SELECT * FROM players WHERE id=?").get(pid),q=db.prepare("SELECT * FROM queues WHERE player_id=? AND gamemode_id=?").get(pid,mid);if(!m||!p||!q)return i.reply({content:"Queue entry already changed.",...eph});if(act==="reject"){db.prepare("DELETE FROM queues WHERE id=?").run(q.id);return i.reply({content:"Removed **"+p.username+"** from queue.",...eph});}try{db.prepare("INSERT INTO active_tests(player_id,gamemode_id,tester_id) VALUES(?,?,?)").run(pid,mid,i.user.id);}catch{return i.reply({content:"Player already has an active test.",...eph});}db.prepare("DELETE FROM queues WHERE id=?").run(q.id);return i.reply({content:"Claimed **"+p.username+"**. Finish with /finish-test.",...eph});}
+  }
+ }catch(err){console.error("Interaction error:",err);const msg={content:"Command failed. Check hosting logs.",...eph};if(i.replied||i.deferred)await i.followUp(msg).catch(()=>{});else await i.reply(msg).catch(()=>{});}
+ });
+ client.login(process.env.DISCORD_TOKEN).catch(err=>console.error("Discord login failed:",err.message));
 }
-function requireAdmin(req,res,next) {
-  const secret=process.env.ADMIN_KEY;
-  if (!secret || secret==="replace-with-a-long-random-secret" || req.get("x-admin-key")!==secret)
-    return res.status(401).json({error:"Admin key is not configured or is incorrect."});
-  next();
-}
-function listPlayers() {
-  return db.prepare(`SELECT p.id,p.discord_id,p.username,
-    COALESCE(json_group_object(g.name,r.tier) FILTER(WHERE g.name IS NOT NULL),'{}') ranks
-    FROM players p LEFT JOIN ranks r ON r.player_id=p.id
-    LEFT JOIN gamemodes g ON g.id=r.gamemode_id GROUP BY p.id ORDER BY p.username COLLATE NOCASE`)
-    .all().map(p=>({...p,ranks:JSON.parse(p.ranks||"{}")}));
-}
-app.use(express.json());
-app.use(express.static(path.join(__dirname,"public")));
-app.get("/api/data",(req,res)=>{
-  res.json({name:"ion Tier's",tiers:TIERS,gamemodes:db.prepare("SELECT name FROM gamemodes ORDER BY name").all().map(x=>x.name),players:listPlayers()});
-});
-app.get("/api/leaderboard/:mode",(req,res)=>{
-  const mode=getMode.get(req.params.mode);
-  if(!mode)return res.status(404).json({error:"Gamemode not found"});
-  const rows=db.prepare(`SELECT p.username,p.discord_id,r.tier FROM ranks r JOIN players p ON p.id=r.player_id
-    WHERE r.gamemode_id=? ORDER BY CASE r.tier ${TIERS.map((t,i)=>"WHEN '"+t+"' THEN "+(i+1)).join(" ")} ELSE 999 END,p.username COLLATE NOCASE`).all(mode.id);
-  res.json(rows);
-});
-app.get("/api/player/:name",(req,res)=>{
-  const p=db.prepare("SELECT * FROM players WHERE username=? COLLATE NOCASE").get(req.params.name);
-  if(!p)return res.status(404).json({error:"Player not found"});
-  const ranks=db.prepare("SELECT g.name gamemode,r.tier,r.updated_at FROM ranks r JOIN gamemodes g ON g.id=r.gamemode_id WHERE r.player_id=? ORDER BY g.name").all(p.id);
-  const tests=db.prepare("SELECT g.name gamemode,t.result,t.tester,t.notes,t.created_at FROM tests t JOIN gamemodes g ON g.id=t.gamemode_id WHERE t.player_id=? ORDER BY t.id DESC LIMIT 25").all(p.id);
-  res.json({username:p.username,discord_id:p.discord_id,ranks,tests});
-});
-app.post("/api/admin/player",requireAdmin,(req,res)=>{
-  const {username,discord_id}=req.body||{};
-  if(!username?.trim())return res.status(400).json({error:"Username is required"});
-  ensurePlayer(discord_id||("manual-"+Date.now()),username.trim());
-  res.json({ok:true});
-});
-app.post("/api/admin/gamemode",requireAdmin,(req,res)=>{
-  const name=String(req.body?.name||"").trim().slice(0,32);
-  if(!name)return res.status(400).json({error:"Gamemode name is required"});
-  try{db.prepare("INSERT INTO gamemodes(name) VALUES(?)").run(name)}catch{return res.status(409).json({error:"Gamemode already exists"})}
-  res.json({ok:true});
-});
-app.post("/api/admin/rank",requireAdmin,(req,res)=>{
-  const {username,discord_id,gamemode,tier}=req.body||{};
-  const mode=getMode.get(gamemode||"");
-  if(!username||!mode||!TIERS.includes(tier))return res.status(400).json({error:"Enter a player, existing gamemode and valid HT/MT/LT tier (1-6)."});
-  const p=ensurePlayer(discord_id||("manual-"+String(username).toLowerCase().replace(/[^a-z0-9]/g,"")),username);
-  saveRank.run(p.id,mode.id,tier);
-  res.json({ok:true});
-});
-app.post("/api/admin/test",requireAdmin,(req,res)=>{
-  const {username,discord_id,gamemode,result,tester,notes=""}=req.body||{};
-  const mode=getMode.get(gamemode||"");
-  if(!username||!mode||!result||!tester)return res.status(400).json({error:"Missing test information"});
-  const p=ensurePlayer(discord_id||("manual-"+String(username).toLowerCase().replace(/[^a-z0-9]/g,"")),username);
-  db.prepare("INSERT INTO tests(player_id,gamemode_id,result,tester,notes) VALUES(?,?,?,?,?)").run(p.id,mode.id,String(result).slice(0,32),String(tester).slice(0,64),String(notes).slice(0,500));
-  if(TIERS.includes(result))saveRank.run(p.id,mode.id,result);
-  res.json({ok:true});
-});
-
-async function startBot(){
-  if(!process.env.DISCORD_TOKEN){console.log("DISCORD_TOKEN missing: website-only mode.");return;}
-  const client=new Client({intents:[GatewayIntentBits.Guilds]});
-  const tierChoices=TIERS.map(t=>({name:t,value:t}));
-  const commands=[
-    new SlashCommandBuilder().setName("register").setDescription("Register your ion Tier's profile"),
-    new SlashCommandBuilder().setName("profile").setDescription("View a player's tier profile").addStringOption(o=>o.setName("player").setDescription("Discord username or ID").setRequired(true)),
-    new SlashCommandBuilder().setName("leaderboard").setDescription("View a gamemode leaderboard").addStringOption(o=>o.setName("gamemode").setDescription("Gamemode name").setRequired(true)),
-    new SlashCommandBuilder().setName("rank").setDescription("Set a player's tier (Manage Server required)").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-      .addUserOption(o=>o.setName("player").setDescription("Discord player").setRequired(true))
-      .addStringOption(o=>o.setName("gamemode").setDescription("Gamemode name").setRequired(true))
-      .addStringOption(o=>o.setName("tier").setDescription("Tier").setRequired(true).addChoices(...tierChoices)),
-    new SlashCommandBuilder().setName("add-gamemode").setDescription("Add a custom gamemode (Manage Server required)").setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-      .addStringOption(o=>o.setName("name").setDescription("Gamemode name").setRequired(true))
-  ].map(c=>c.toJSON());
-  client.once("ready",async()=>{
-    console.log("Discord bot online as "+client.user.tag);
-    if(process.env.DISCORD_GUILD_ID){
-      const rest=new REST({version:"10"}).setToken(process.env.DISCORD_TOKEN);
-      await rest.put(Routes.applicationGuildCommands(client.user.id,process.env.DISCORD_GUILD_ID),{body:commands});
-      console.log("Guild slash commands registered.");
-    }
-  });
-  client.on("interactionCreate",async i=>{
-    if(!i.isChatInputCommand())return;
-    try{
-      if(i.commandName==="register"){
-        ensurePlayer(i.user.id,i.user.username);
-        return i.reply({content:"Your ion Tier's profile is registered.",ephemeral:true});
-      }
-      if(i.commandName==="profile"){
-        const q=i.options.getString("player");
-        const p=db.prepare("SELECT * FROM players WHERE username=? COLLATE NOCASE OR discord_id=?").get(q,q);
-        if(!p)return i.reply({content:"Player not found. They can use /register first.",ephemeral:true});
-        const ranks=db.prepare("SELECT g.name,r.tier FROM ranks r JOIN gamemodes g ON g.id=r.gamemode_id WHERE r.player_id=?").all(p.id);
-        const embed=new EmbedBuilder().setTitle(p.username+" — ion Tier's").setColor(0x9cff57)
-          .setDescription(ranks.length?ranks.map(x=>"**"+x.name+":** "+x.tier).join("\n"):"No tiers assigned yet.");
-        return i.reply({embeds:[embed]});
-      }
-      if(i.commandName==="leaderboard"){
-        const mode=getMode.get(i.options.getString("gamemode"));
-        if(!mode)return i.reply({content:"Gamemode not found.",ephemeral:true});
-        const order=TIERS.map((t,n)=>"WHEN '"+t+"' THEN "+(n+1)).join(" ");
-        const rows=db.prepare("SELECT p.username,r.tier FROM ranks r JOIN players p ON p.id=r.player_id WHERE r.gamemode_id=? ORDER BY CASE r.tier "+order+" ELSE 999 END LIMIT 15").all(mode.id);
-        return i.reply({embeds:[new EmbedBuilder().setTitle(mode.name+" leaderboard").setColor(0x9cff57).setDescription(rows.length?rows.map((x,n)=>(n+1)+". **"+x.username+"** — "+x.tier).join("\n"):"No ranked players yet.")]});
-      }
-      if(i.commandName==="rank"){
-        const u=i.options.getUser("player"),mode=getMode.get(i.options.getString("gamemode")),tier=i.options.getString("tier");
-        if(!mode)return i.reply({content:"Gamemode not found. Add it with /add-gamemode.",ephemeral:true});
-        const p=ensurePlayer(u.id,u.username);saveRank.run(p.id,mode.id,tier);
-        return i.reply(u.username+" is now **"+tier+"** in **"+mode.name+"**.");
-      }
-      if(i.commandName==="add-gamemode"){
-        const name=i.options.getString("name").trim().slice(0,32);
-        try{db.prepare("INSERT INTO gamemodes(name) VALUES(?)").run(name)}catch{return i.reply({content:"That gamemode already exists.",ephemeral:true})}
-        return i.reply("Added gamemode **"+name+"** to ion Tier's.");
-      }
-    }catch(e){console.error(e);const msg={content:"Command failed. Check the bot logs.",ephemeral:true};if(i.replied||i.deferred)await i.followUp(msg).catch(()=>{});else await i.reply(msg).catch(()=>{});}
-  });
-  await client.login(process.env.DISCORD_TOKEN);
-}
-const port=Number(process.env.PORT||3000);
-app.listen(port,()=>console.log("ion Tier's website listening on port "+port));
-startBot().catch(console.error);
+app.listen(Number(process.env.PORT||3000),()=>console.log("ion Tier's website listening."));
+startBot();
