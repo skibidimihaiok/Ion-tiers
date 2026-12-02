@@ -1,11 +1,16 @@
 {
   "name": "ion-tiers",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "ion Tier's Minecraft tierlist website and Discord bot",
+  "description": "ion Tier's Minecraft tierlist website and Discord testing bot",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "engines": { "node": "22.x" },
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js"
+  },
+  "engines": {
+    "node": ">=20 <27"
+  },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
     "discord.js": "^14.19.3",
