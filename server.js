@@ -15,7 +15,7 @@ db.exec("CREATE TABLE IF NOT EXISTS gamemodes(id INTEGER PRIMARY KEY AUTOINCREME
 "CREATE TABLE IF NOT EXISTS queues(id INTEGER PRIMARY KEY AUTOINCREMENT,player_id INTEGER NOT NULL,gamemode_id INTEGER NOT NULL,joined_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(player_id,gamemode_id));"+
 "CREATE TABLE IF NOT EXISTS active_tests(id INTEGER PRIMARY KEY AUTOINCREMENT,player_id INTEGER NOT NULL,gamemode_id INTEGER NOT NULL,tester_id TEXT NOT NULL,claimed_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(player_id,gamemode_id));");
 function addCol(table,col,def){if(!db.prepare("PRAGMA table_info("+table+")").all().some(x=>x.name===col))db.exec("ALTER TABLE "+table+" ADD COLUMN "+col+" "+def);}
-addCol("players","region","TEXT DEFAULT 'EU'");addCol("gamemodes","list_type","TEXT DEFAULT 'Main'");addCol("players","verified","INTEGER DEFAULT 0");addCol("players","cooldown_until","TEXT");db.prepare("UPDATE players SET verified=1 WHERE verified=0 AND created_at IS NOT NULL").run();
+addCol("players","region","TEXT DEFAULT 'EU'");addCol("gamemodes","list_type","TEXT DEFAULT 'Main'");addCol("players","verified","INTEGER DEFAULT 1");addCol("players","cooldown_until","TEXT");
 for(const m of MODES)db.prepare("INSERT OR IGNORE INTO gamemodes(name,list_type) VALUES(?,?)").run(...m);
 const getMode=n=>db.prepare("SELECT * FROM gamemodes WHERE name=? COLLATE NOCASE").get(n);
 const byDiscord=id=>db.prepare("SELECT * FROM players WHERE discord_id=?").get(String(id));
