@@ -5,7 +5,7 @@
   "description": "ion Tier's Minecraft tierlist website and Discord bot",
   "main": "server.js",
   "scripts": { "start": "node server.js" },
-  "engines": { "node": ">=20" },
+  "engines": { "node": "22.x" },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
     "discord.js": "^14.19.3",
